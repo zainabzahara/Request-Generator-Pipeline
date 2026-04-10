@@ -91,3 +91,14 @@ For open source projects, say how it is licensed.
 
 ## Project status
 If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+
+## llmClient Zainab part
+
+## Description
+This Python script generates a prompt on the client side and sends it to the local  Monte Cimone Cluster (localhost:11434) to receive an AI-generated response.
+
+## Installation
+Ensure you have the `requests` library installed:
+```bash
+pip install requests
+```
