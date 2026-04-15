@@ -1,3 +1,4 @@
+# pip install transformers
 from transformers import AutoTokenizer
 
 class PromptGenerator:
@@ -15,8 +16,9 @@ class PromptGenerator:
     intelligence to any problem, much like a human being. However, this pursuit also raises 
     important ethical and societal questions that must be carefully considered by engineers and 
     policymakers alike.
+    
     """
-
+    # 100 or 120 words should be ok to start;
     def __init__(self, model_name: str, custom_corpus: str = None):
         """
         Initializes the generator. This runs ONCE when you create the object,
