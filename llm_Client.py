@@ -1,18 +1,52 @@
 import requests
 import json
 from TokenGenerator import PromptGenerator
+import pandas as pd
+import csv
+from datetime import datetime
 
 class Client:
-#    def __init__(self, model="gpt-oss:120b", host="http://localhost:11434"):
-#        self.url = f"{host}/api/generate"
-#        self.model = model
     def __init__(self, model="gpt-oss:120b"):
         self.model = model
         self.url = "http://localhost:11434/api/generate"
-    def generate_prompt(self, user_input):
-        
-        return f"System: Provide a concise technical answer. \nUser: {user_input}"
+        #create an empty list to store the traces
+        self.traces = []
 
+    def generate_prompt(self, file_path, generator):
+            try:
+                with open(file_path, "r") as f:
+                    reader = list(csv.reader(f))
+                    for i in range(1, len(reader)):
+                        row = reader[i]
+                        print(f"Row {i}: {row}")  
+                    
+                        # Everything below MUST be indented to align with 'row = reader[i]'
+                        token_count = int(row[1])
+                        print(f" [Batch {i}] Processing {token_count} tokens...")
+                        
+                        # 1. Generate the prompt
+                        prompt = generator.generate(token_count)
+
+                        # 2. Call the server (This adds the entry to self.traces)
+                        
+                        # 3. Get and print output and shoot request through the server again to get the response and print it, this is for real time feedback
+
+                        answer = self.get_output(prompt)
+                        print(f"--- Sent {prompt} tokens ---")
+                        print(f"--- Server Output ---\n{answer}")
+                        
+                        print(f"--- Server Output ---\n{answer}")
+
+                        #putthing the code for pretting the output here, so it is part of the loop
+                        print(f" [Batch {i}] Server response received. Current trace:")
+                        df = self.get_history_df()
+                        print(df.tail(1))  # this part here isgiving the real time feedback  
+
+
+                    # This line is outside the loop
+                    print("\nBatch processing complete.")
+            except (IndexError, ValueError) as e:
+                print(f"Error occurred while reading CSV: {e}")
     def get_output(self, prompt):
         payload = {
             "model": self.model,
@@ -23,9 +57,27 @@ class Client:
         try:
             response = requests.post(self.url, json=payload)
             response.raise_for_status() # Check for errors
-            return response.json().get("response", "No response field found.")
+            data = response.json()
+
+            trace_entry = {
+                "TIMESTAMP": datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
+                "ContextTokens": data.get("prompt_eval_count", 0),
+                "GeneratedTokens": data.get("eval_count", 0)
+            }
+            self.traces.append(trace_entry) #this part is for self corrections, it prints the erros when connections is crashing
+
+            # -----------------------
+            
+            # the important thing over here is promt_eval_count = howmany tokens the server received (Context)
+            # eval_count = how many tokens the server generated (Response)
+
+            return data.get("response", "No response field found.")
         except requests.exceptions.RequestException as e:
             return f"Connection Error: {e}"
+
+    def get_history_df(self):
+            """Converts the collected traces into a Pandas DataFrame."""
+            return pd.DataFrame(self.traces)
 
 # --- Execution Block ---
 if __name__ == "__main__":
@@ -42,26 +94,15 @@ if __name__ == "__main__":
     #user_query = input("Whats on your mind:, ")
     #final_prompt = bot.generate_prompt(user_query)
 
+# Trigger the Batch process
+    # This will read the file and go through it line by line automatically
+    bot.generate_prompt("Table_requests.csv", gen)
 
-# 2. Ask user for token count instead of a text question
-    try:
-        token_count = int(input("Enter the exact number of tokens you want to send: "))
-        
-        # 3. Use the IMPORTED class to create the prompt
-        print(f"Generating a {token_count}-token prompt locally...")
-        final_prompt = gen.generate(token_count)
-
-        # 4. Send to server and print output
-        print(f"\n--- Sending Prompt to Server ---\n")
-        answer = bot.get_output(final_prompt)
-        
-        print(f"--- Server Output ---\n{answer}")
-        
-    except ValueError:
-        print("Please enter a valid integer for the token count.")
-
-    # 3. Get and print output
-    #print(f"Sending Prompt: {final_prompt}\n")
-    #answer = bot.get_output(final_prompt)
+    # After the loop finishes, save ALL results into one file
+    print("\n--- Final Activity Trace ---")
+    df = bot.get_history_df()
+    print(df)
     
-    #print(f"--- Server Output ---\n{answer}")
+    df.to_csv("my_llm_traces.csv", index=False)
+    print("\nAll traces saved to my_llm_traces.csv")
+    
