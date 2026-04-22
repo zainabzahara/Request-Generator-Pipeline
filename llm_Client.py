@@ -4,7 +4,7 @@ from TokenGenerator import PromptGenerator
 import pandas as pd
 import csv
 from datetime import datetime
-
+import time
 class Client:
     def __init__(self, model="gpt-oss:120b"):
         self.model = model
@@ -13,40 +13,64 @@ class Client:
         self.traces = []
 
     def generate_prompt(self, file_path, generator):
-            try:
-                with open(file_path, "r") as f:
-                    reader = list(csv.reader(f))
-                    for i in range(1, len(reader)):
-                        row = reader[i]
-                        print(f"Row {i}: {row}")  
+                try:
+                    #with open(file_path, "r") as f:
+                    #    reader = list(csv.reader(f))
+                    #    for i in range(1, len(reader)):
+                    #        row = reader[i]
+                    #        print(f"Row {i}: {row}")  
+                            # introducing the delay here to see the output of each row before moving to the next one, this is for real time feedback and to make sure the code is working as expected
+                    #loading CSV with pandas to make it easier to read and manipulate the data, this is for real time feedback and to make sure the code is working as expected
+
+                    df = pd.read_csv(file_path)
+
+                    # Convert text to actual time objects
+                    df['TIMESTAMP'] = pd.to_datetime(df['TIMESTAMP'])
                     
-                        # Everything below MUST be indented to align with 'row = reader[i]'
-                        token_count = int(row[1])
-                        print(f" [Batch {i}] Processing {token_count} tokens...")
-                        
-                        # 1. Generate the prompt
-                        prompt = generator.generate(token_count)
+                    print(f"Starting batch for {len(df)} rows...")
 
-                        # 2. Call the server (This adds the entry to self.traces)
-                        
-                        # 3. Get and print output and shoot request through the server again to get the response and print it, this is for real time feedback
+                    # Do math with time
+                    time_diff = df['TIMESTAMP'].iloc[1] - df['TIMESTAMP'].iloc[0]
+                    seconds = time_diff.total_seconds()
+                    #print(f"Standard delay: {seconds} seconds")
 
-                        answer = self.get_output(prompt)
-                        print(f"--- Sent {prompt} tokens ---")
-                        print(f"--- Server Output ---\n{answer}")
-                        
-                        print(f"--- Server Output ---\n{answer}")
+                    #starting the loop to go through each row of the CSV, this is for real time feedback and to make sure the code is working as expected
+                    for i in range(len(df)):
+                        row = df.iloc[i]
+                        # row[1] is 'ContextTokens' in your CSV
+                        token_count = int(row['ContextTokens']) 
+                        print(f"\n[Batch {i}] Processing {token_count} tokens...")
+            
+                    # 1. Generate the prompt
+                    prompt = generator.generate(token_count)
 
-                        #putthing the code for pretting the output here, so it is part of the loop
-                        print(f" [Batch {i}] Server response received. Current trace:")
-                        df = self.get_history_df()
-                        print(df.tail(1))  # this part here isgiving the real time feedback  
+                    # 2. Call the server (This adds the entry to self.traces)
+                    # 3. Get and print output and shoot request through the server again to get the response and print it, this is for real time feedback
 
+                    answer = self.get_output(prompt)
+                    print(f"--- Sent {prompt} tokens ---")
+                    print(f"--- Server Output ---\n{answer}")
+
+                    # 3. Apply the delay AFTER the response
+                    # We only wait if it's NOT the very last row (to save time)
+                    if i < len(df) - 1:
+                        print(f"Waiting {seconds}s before next request...")
+                        time.sleep(seconds)
+
+                    # 4. Show the trace for real-time feedback
+                    df_history = self.get_history_df()
+                    print(f"Current trace logged:\n{df_history.tail(1)}")
+
+                    df = self.get_history_df()
+                    print(df.tail(1))  # this part here isgiving the real time feedback  
 
                     # This line is outside the loop
+
                     print("\nBatch processing complete.")
-            except (IndexError, ValueError) as e:
-                print(f"Error occurred while reading CSV: {e}")
+
+                except (IndexError, ValueError) as e:
+                    print(f"Error occurred while reading CSV: {e}")
+
     def get_output(self, prompt):
         payload = {
             "model": self.model,
