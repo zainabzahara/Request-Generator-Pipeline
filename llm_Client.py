@@ -9,120 +9,162 @@ import queue
 
 
 class Client:
+
     def __init__(self, model="gpt-oss:120b"):
         self.model = model
         self.url = "http://localhost:11434/api/generate"
         self.traces = []
+        self.trace_lock = threading.Lock()
 
+    # -------------------------------------------------
+    # PRODUCER (USER SIDE)
+    # -------------------------------------------------
     def generate_prompt(self, file_path, generator, q):
+
         try:
             df = pd.read_csv(file_path)
             df['TIMESTAMP'] = pd.to_datetime(df['TIMESTAMP'])
-            
-            print(f"Starting batch for {len(df)} rows...")
 
-            # 1. START THE LOOP
+            print(f"Starting batch for {len(df)} rows...\n")
+
             for i in range(len(df)):
+
                 row = df.iloc[i]
-                
-                token_count = int(row['ContextTokens']) 
-                print(f"\n[Batch {i}] Processing {token_count} tokens...")
-                
-                # 2. Generate the prompt locally
+                token_count = int(row['ContextTokens'])
+
+                print(f"[Batch {i}] Processing {token_count} tokens...")
+
+                # generate prompt
                 prompt = generator.generate(token_count)
 
-                # 3. Call the server
-                #print(f"Sending request to server...")
-                #answer = self.get_output(prompt)    #but I am not printing it so it si not getting used as of right now
-                
-                # 2. DROP in queue (The User "sends" the request)
-                q.put(prompt) 
-                print(f"[User] Request {i+1} dropped in the queue.")
-                print(f"[User @ {datetime.now().strftime('%H:%M:%S.%f')}] Sent Batch {i+1}")
+                # push into queue (ASYNC HANDOFF)
+                q.put((i, prompt, token_count))
 
-                
-                # 4. Apply the delay based on the NEXT row's timestamp
+                print(f"[User] Request {i+1} queued at {datetime.now().strftime('%H:%M:%S.%f')}")
+                print(f"Queue Size: {q.qsize()}")
+
+                # -------------------------------------------------
+                # IMPORTANT: CSV TIMING DELAY (USER ARRIVAL MODEL)
+                # -------------------------------------------------
                 if i < len(df) - 1:
-                    next_row_time = df['TIMESTAMP'].iloc[i + 1]
-                    current_row_time = row['TIMESTAMP']
-                    seconds = (next_row_time - current_row_time).total_seconds()
-                    
-                    if seconds > 0:
-                        print(f"Simulating traffic: Waiting {seconds:.4f}s...")
-                        # This ensures requests ENTER the queue at CSV intervals
-                        time.sleep(seconds)
 
-                # 5. Show the trace for real-time feedback
-                #df_history = self.get_history_df()
-                #print(f"Latest trace log:\n{df_history.tail(1)}")
+                    current_time = df['TIMESTAMP'].iloc[i]
+                    next_time = df['TIMESTAMP'].iloc[i + 1]
 
-            print("\n Batch processing complete.")
-            print("\n--- User finished sending. Waiting for Slow Server to clear queue... ---")
+                    delay = (next_time - current_time).total_seconds()
+
+                    if delay > 0:
+                        time.sleep(delay)
+
+            print("\nProducer finished sending requests.\n")
+
         except Exception as e:
-            print(f"Error in generate_prompt: {e}")
+            print(f"Producer Error: {e}")
 
+    # -------------------------------------------------
+    # LLM CALL
+    # -------------------------------------------------
     def get_output(self, prompt):
-        payload = {"model": self.model, "prompt": prompt, "stream": False}
+
+        payload = {
+            "model": self.model,
+            "prompt": prompt,
+            "stream": False
+        }
+
         try:
             response = requests.post(self.url, json=payload)
             response.raise_for_status()
             data = response.json()
 
-            trace_entry = {
-                "TIMESTAMP": datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
-                "ContextTokens": data.get("prompt_eval_count", 0),
-                "GeneratedTokens": data.get("eval_count", 0)
-            }
-            self.traces.append(trace_entry)
+            with self.trace_lock:
+                self.traces.append({
+                    "TIMESTAMP": datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
+                    "ContextTokens": data.get("prompt_eval_count", 0),
+                    "GeneratedTokens": data.get("eval_count", 0)
+                })
+
             return data.get("response", "No response found.")
+
         except Exception as e:
             return f"Connection Error: {e}"
 
     def get_history_df(self):
-        return pd.DataFrame(self.traces)
+        with self.trace_lock:
+            return pd.DataFrame(self.traces)
 
-def slow_server_worker(q, bot):    #here putting the q inside the function is like a walkie talkie, it allows the main thread to put prompts in the box and the worker to take them out and process them
-    """ This is the 'Background Worker' """
+
+# -------------------------------------------------
+# WORKER (SERVER SIDE)
+# -------------------------------------------------
+def slow_server_worker(q, bot, worker_id):
+
     while True:
-        # Get the next prompt from the box
-        prompt = q.get()      #wait for a prompt to appear first
-        
-        # SIMULATE THE SLOW SERVER (The 2ms delay)
-        #time.sleep(0.002 ) # Simulate processing time (2ms)
-        #time.sleep(0.02 ) # Simulate processing time (20ms)
-        time.sleep(10 ) # Simulate processing time (10s) to exaggerate the queueing effect
 
+        index, prompt, token_count = q.get()
 
-        # Use your EXISTING code to send it
-        print(f"  [Server] Processing prompt from queue...")
-        bot.get_output(prompt) 
-        
-        # Tell the box the task is done
-        print(f"  [Server @ {datetime.now().strftime('%H:%M:%S.%f')}] Processed 1 request.")
+        print(f"[Worker-{worker_id}] Picked Request {index}")
+
+        # -------------------------------------------------
+        # SLOW SERVER SIMULATION (COMMENTED ON PURPOSE)
+        # -------------------------------------------------
+        # time.sleep(10)
+
+        print(f"[Worker-{worker_id}] Processing...")
+
+        response = bot.get_output(prompt)
+
+        print(f"[Worker-{worker_id}] Done Request {index}")
+
         q.task_done()
-# --- Execution Block ---
+
+
+# -------------------------------------------------
+# MAIN EXECUTION
+# -------------------------------------------------
 if __name__ == "__main__":
+
     TOKENIZER_ID = "NousResearch/Llama-2-7b-hf"
+
     bot = Client()
     gen = PromptGenerator(model_name=TOKENIZER_ID)
 
-    request_box = queue.Queue() # The Box
+    request_box = queue.Queue()
 
-    # Start the background worker
-    t = threading.Thread(target=slow_server_worker, args=(request_box, bot))
-    t.daemon = True # This makes the worker stop when the main program stops
-    t.start()
+    # -------------------------------------------------
+    # START 2 WORKERS (IMPORTANT CHANGE)
+    # -------------------------------------------------
+    NUM_WORKERS = 2
 
+    for i in range(NUM_WORKERS):
+
+        t = threading.Thread(
+            target=slow_server_worker,
+            args=(request_box, bot, i + 1)
+        )
+
+        t.daemon = True
+        t.start()
+
+    # -------------------------------------------------
+    # START PRODUCER
+    # -------------------------------------------------
     bot.generate_prompt("Table_requests.csv", gen, request_box)
 
-
-    # Wait for the slow server to finish the last few items in the box
-    print("Waiting for server to clear the queue...")
+    # -------------------------------------------------
+    # WAIT FOR COMPLETION
+    # -------------------------------------------------
+    print("\nWaiting for server to clear queue...\n")
     request_box.join()
 
-    print("\n--- Final Activity Trace ---")
+    # -------------------------------------------------
+    # RESULTS
+    # -------------------------------------------------
     df_final = bot.get_history_df()
+
+    print("\n--- FINAL TRACE ---")
     print(df_final)
-    
+
     df_final.to_csv("my_llm_traces.csv", index=False)
-    print("\nAll traces saved to my_llm_traces.csv")
+
+    print("\nSaved traces to my_llm_traces.csv")
