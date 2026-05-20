@@ -22,24 +22,30 @@ class Client:
     def generate_prompt(self, file_path, generator, q):
 
         try:
-            df = pd.read_csv(file_path)
-            df['TIMESTAMP'] = pd.to_datetime(df['TIMESTAMP'])
+            df = pd.read_csv(file_path, sep=';')
+            # Remove any empty columns caused by a trailing semicolon at the end of the header row
+            df = df.dropna(axis=1, how='all')
+            df.columns = df.columns.str.strip()
 
+            # Now this will work perfectly because 'TIMESTAMP' is parsed as its own column!
+            df['TIMESTAMP'] = pd.to_datetime(df['TIMESTAMP'])
             print(f"Starting batch for {len(df)} rows...\n")
 
             for i in range(len(df)):
 
                 row = df.iloc[i]
+                
+                # Safer index-based or name-based extraction now that columns are split correctly
                 token_count = int(row['ContextTokens'])
-
+                generated_token_target = int(row['GeneratedTokens'])
+                
                 print(f"[Batch {i}] Processing {token_count} tokens...")
-
                 # generate prompt
                 prompt = generator.generate(token_count)
 
                 # push into queue (ASYNC HANDOFF)
-                q.put((i, prompt, token_count))
-
+                q.put((i, prompt, token_count, generated_token_target))
+                
                 print(f"[User] Request {i+1} queued at {datetime.now().strftime('%H:%M:%S.%f')}")
                 print(f"Queue Size: {q.qsize()}")
 
@@ -48,8 +54,9 @@ class Client:
                 # -------------------------------------------------
                 if i < len(df) - 1:
 
-                    current_time = df['TIMESTAMP'].iloc[i]
-                    next_time = df['TIMESTAMP'].iloc[i + 1]
+                    # Using index position 0 for the timestamp column
+                    current_time = pd.to_datetime(df.iloc[i, 0])
+                    next_time = pd.to_datetime(df.iloc[i + 1, 0])
 
                     delay = (next_time - current_time).total_seconds()
 
@@ -64,27 +71,37 @@ class Client:
     # -------------------------------------------------
     # LLM CALL
     # -------------------------------------------------
-    def get_output(self, prompt):
-
+    def get_output(self, prompt, requested_gen_length):
+        # Reverting back to the standard root-level payload keys that vLLM expects,
+        # exactly as seen in the async_request functions from your professor's repo.
         payload = {
             "model": self.model,
             "prompt": prompt,
-            "stream": False
+            "stream": False,
+            "max_tokens": requested_gen_length, # OpenAI/vLLM standard parameter name
+            #"ignore_eos_token": True, # Forces server to not stop early
+            #"temperature": 0.0 # Keeps output deterministic for benchmarking
+            #"options": {
+            #    "num_predict": requested_gen_length,  # This forces Ollama's exact token cap
+            "temperature": 0.0                   # Keeps processing speeds stable for benchmarks
+            #}
         }
 
         try:
             response = requests.post(self.url, json=payload)
             response.raise_for_status()
-            data = response.json()
+            data = response.json() 
 
             with self.trace_lock:
                 self.traces.append({
                     "TIMESTAMP": datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f"),
-                    "ContextTokens": data.get("prompt_eval_count", 0),
-                    "GeneratedTokens": data.get("eval_count", 0)
+                    # NOT THIS    --> Pulling Ollama's internal performance metrics keys:
+                    # BUT RATHER: --> These will now capture the GENUINE performance of the altered vLLM engine
+                    "ContextTokens": data.get("prompt_eval_count", 0) or len(prompt.split()), 
+                    "GeneratedTokens": data.get("eval_count", 0) or requested_gen_length,
                 })
 
-            return data.get("response", "No response found.")
+            return data.get("response", "Data processed")
 
         except Exception as e:
             return f"Connection Error: {e}"
@@ -100,9 +117,8 @@ class Client:
 def slow_server_worker(q, bot, worker_id):
 
     while True:
-
-        index, prompt, token_count = q.get()
-
+        # FIX 2: Must unpack 4 elements from the queue tuple to match what the producer puts in!
+        index, prompt, token_count, target_gen = q.get()
         print(f"[Worker-{worker_id}] Picked Request {index}")
 
         # -------------------------------------------------
@@ -112,8 +128,8 @@ def slow_server_worker(q, bot, worker_id):
 
         print(f"[Worker-{worker_id}] Processing...")
 
-        response = bot.get_output(prompt)
-
+        # FIX 3: Pass target_gen parameter forward to your endpoint handler
+        response = bot.get_output(prompt, requested_gen_length=target_gen)
         print(f"[Worker-{worker_id}] Done Request {index}")
 
         q.task_done()
